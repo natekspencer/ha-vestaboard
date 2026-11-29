@@ -40,17 +40,17 @@ class VestaboardEntity(
         model = coordinator.model.name if coordinator.model else "Vestaboard"
         if entry_type == ENTRY_TYPE_VIRTUAL:
             model = f"Virtual {model}"
-        device_info = DeviceInfo(
+        connections: set[tuple[str, str]] = set()
+        if entry.unique_id and entry_type == ENTRY_TYPE_DEVICE:
+            connections.add((CONNECTION_NETWORK_MAC, format_mac(entry.unique_id)))
+        self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
+            connections=connections,
             name=entry.title,
             manufacturer="Vestaboard",
             model=model,
             sw_version=coordinator.firmware_version,
         )
-        if entry.unique_id and entry_type == ENTRY_TYPE_DEVICE:
-            mac = format_mac(entry.unique_id)
-            device_info["connections"] = {(CONNECTION_NETWORK_MAC, mac)}
-        self._attr_device_info = device_info
 
     @callback
     def _async_update_options(self, changes: dict[str, Any]) -> None:
