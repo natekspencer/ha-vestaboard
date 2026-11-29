@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
-from custom_components.vestaboard.const import DOMAIN, SERVICE_MESSAGE
+from custom_components.vestaboard.client import VestaboardVirtualClient
+from custom_components.vestaboard.const import (
+    CONF_ENTRY_TYPE,
+    DOMAIN,
+    ENTRY_TYPE_DEVICE,
+    SERVICE_MESSAGE,
+)
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_DEVICE_ID, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
@@ -67,6 +73,25 @@ async def test_device_registered(
     assert device.name == "Test board"
     assert device.manufacturer == "Vestaboard"
     assert device.model.startswith("Virtual ")
+
+
+async def test_physical_board_registers_mac(hass: HomeAssistant) -> None:
+    """Test a physical board's device is linked to its MAC address."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Kitchen board",
+        unique_id="AABBCCDDEEFF",
+        data={CONF_ENTRY_TYPE: ENTRY_TYPE_DEVICE},
+    )
+    entry.add_to_hass(hass)
+    board = VestaboardVirtualClient("Kitchen board", 6, 22)
+    with patch("custom_components.vestaboard.create_client", return_value=board):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    device = _device(hass, entry)
+    assert device.connections == {(dr.CONNECTION_NETWORK_MAC, "aa:bb:cc:dd:ee:ff")}
+    assert not device.model.startswith("Virtual ")
 
 
 async def test_send_message(
