@@ -8,6 +8,7 @@
 [![HACS Badge](https://img.shields.io/badge/HACS-default-41BDF5.svg?style=for-the-badge)](https://github.com/hacs/integration)
 [![Buy Me A Coffee/Beer](https://img.shields.io/badge/Buy_Me_A_☕/🍺-F16061?style=for-the-badge&logo=ko-fi&logoColor=white&labelColor=grey)](https://ko-fi.com/natekspencer)
 [![Sponsor on GitHub](https://img.shields.io/badge/Sponsor_💜-6f42c1?style=for-the-badge&logo=github&logoColor=white&labelColor=grey)](https://github.com/sponsors/natekspencer)
+[![Save 15% on a Vestaboard](https://img.shields.io/badge/Save_15%25_on_a_Vestaboard-FFC107?style=for-the-badge&labelColor=grey)](https://www.vestaboard.com/referral-code?vbref=ZWVLZW)
 
 ![Downloads](https://img.shields.io/github/downloads/natekspencer/ha-vestaboard/total?style=flat-square)
 ![Latest Downloads](https://img.shields.io/github/downloads/natekspencer/ha-vestaboard/latest/total?style=flat-square)
@@ -17,6 +18,9 @@ Home Assistant integration for Vestaboard messaging displays.
 - Control Vestaboard Flagship and Vestaboard Note boards over the Local API
 - Create [virtual Vestaboards](#virtual-vestaboards) to try out messages without any hardware
 - Combine Vestaboard Notes into a [Note array](#vestaboard-note-arrays) that acts as one larger board
+
+> [!TIP]
+> **Don't own a Vestaboard yet?** Through December 31, my referral link gets you **[15% off a Vestaboard or Vestaboard Note](https://www.vestaboard.com/referral-code?vbref=ZWVLZW)**. Order by December 17 to get it in time for Christmas. It also helps support this project. 🙏
 
 ## 🔐 Local API Access Required
 
@@ -259,9 +263,10 @@ I maintain this Home Assistant integration in my spare time. If you find it usef
 - ⭐ [Star this project](https://github.com/natekspencer/ha-vestaboard)
 - 📦 If you’d like to support in other ways, such as donating hardware for testing, feel free to [reach out to me](https://github.com/natekspencer)
 
-If you don't already own a Vestaboard, please consider using my referral link below to get $200 off (as well as a $200 referral bonus to me in appreciation)!
-
-[Save $200 off a Vestaboard](https://web.vestaboard.com/referral?vbref=ZWVLZW)
+> [!TIP]
+> **🎁 Buying a Vestaboard?** Through December 31, my referral link gets you **15% off a Vestaboard or Vestaboard Note** (order by December 17 for Christmas delivery). It also helps support this project:
+>
+> ### 👉 [Save 15% on a Vestaboard](https://www.vestaboard.com/referral-code?vbref=ZWVLZW)
 
 ## 📈 Star History
 
