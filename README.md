@@ -20,7 +20,7 @@ Home Assistant integration for Vestaboard messaging displays.
 - Combine Vestaboard Notes into a [Note array](#vestaboard-note-arrays) that acts as one larger board
 
 > [!TIP]
-> **Don't own a Vestaboard yet?** Through December 31, my referral link gets you **[15% off a Vestaboard or Vestaboard Note](https://www.vestaboard.com/referral-code?vbref=ZWVLZW)** — order by December 17 to get it in time for Christmas. It also helps support this project. 🙏
+> **Don't own a Vestaboard yet?** Through December 31, my referral link gets you **[15% off a Vestaboard or Vestaboard Note](https://www.vestaboard.com/referral-code?vbref=ZWVLZW)**. Order by December 17 to get it in time for Christmas. It also helps support this project. 🙏
 
 ## 🔐 Local API Access Required
 
