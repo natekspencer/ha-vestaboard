@@ -1,6 +1,9 @@
 {
   "domain": "vestaboard",
   "name": "Vestaboard",
+  "categories": [
+    "messaging_notifications"
+  ],
   "codeowners": [
     "@natekspencer"
   ],
