@@ -5,7 +5,7 @@
 # Vestaboard for Home Assistant
 
 [![Release](https://img.shields.io/github/v/release/natekspencer/ha-vestaboard?style=for-the-badge)](https://github.com/natekspencer/ha-vestaboard/releases)
-[![Marketplace Badge](https://img.shields.io/badge/Marketplace-catalog-41BDF5.svg?style=for-the-badge)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=natekspencer&repository=ha-vestaboard&category=integration)
+[![Marketplace Badge](https://img.shields.io/badge/Marketplace-catalog-41BDF5.svg?style=for-the-badge)](https://my.home-assistant.io/redirect/hacs_repository/?owner=natekspencer&repository=ha-vestaboard&category=integration)
 [![Buy Me A Coffee/Beer](https://img.shields.io/badge/Buy_Me_A_☕/🍺-F16061?style=for-the-badge&logo=ko-fi&logoColor=white&labelColor=grey)](https://ko-fi.com/natekspencer)
 [![Sponsor on GitHub](https://img.shields.io/badge/Sponsor_💜-6f42c1?style=for-the-badge&logo=github&logoColor=white&labelColor=grey)](https://github.com/sponsors/natekspencer)
 [![Save 15% on a Vestaboard](https://img.shields.io/badge/Save_15%25_on_a_Vestaboard-FFC107?style=for-the-badge&labelColor=grey)](https://www.vestaboard.com/referral-code?vbref=ZWVLZW)
@@ -40,7 +40,7 @@ To connect a physical Vestaboard, you **must first request access to Vestaboard'
 
 ### Marketplace (Recommended)
 
-[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=natekspencer&repository=ha-vestaboard&category=integration)
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=natekspencer&repository=ha-vestaboard&category=integration)
 
 This integration is available in the Home Assistant Marketplace.
 
@@ -49,7 +49,7 @@ This integration is available in the Home Assistant Marketplace.
 3. Select **Install**
 4. Restart Home Assistant if prompted
 
-> ℹ️ On Home Assistant versions before 2026.11, install it through [HACS](https://hacs.xyz/), where it's in the default repository. The badge above only works on 2026.11 or later.
+> ℹ️ Requires Home Assistant 2026.10 or later. On versions before 2026.11, the badge opens HACS instead, where it's in the default repository.
 
 ### Manual
 
