@@ -1266,6 +1266,7 @@ async def test_read_without_message_recovers(
 
     Raising ConfigEntryAuthFailed stopped polling for good, so the board stayed
     unavailable after it came back until it was removed and added again.
+    Polls run as background tasks, so wait for those too.
     """
     coordinator = init_integration.runtime_data
     board = coordinator.vestaboard
@@ -1280,14 +1281,14 @@ async def test_read_without_message_recovers(
         for _ in range(6):
             freezer.tick(coordinator.update_interval)
             async_fire_time_changed(hass)
-            await hass.async_block_till_done()
+            await hass.async_block_till_done(wait_background_tasks=True)
 
     assert hass.states.get(image).state == STATE_UNAVAILABLE
     assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
 
     freezer.tick(coordinator.update_interval)
     async_fire_time_changed(hass)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     assert hass.states.get(image).state != STATE_UNAVAILABLE
     assert coordinator.data == message
