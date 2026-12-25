@@ -234,8 +234,13 @@ class VestaboardCoordinator(QuietHoursMixin, DataUpdateCoordinator):
             raise ConfigEntryAuthFailed from err
         except (ClientError, TimeoutError) as ex:
             return self._handle_read_failure(ex)
-        if data is None:
-            raise ConfigEntryAuthFailed
+        if not data:
+            # A board that's rebooting or updating can answer without a message.
+            # Treat it as a failed read: raising ConfigEntryAuthFailed would stop
+            # polling for good, leaving the board unavailable once it's back.
+            return self._handle_read_failure(
+                ValueError("Response didn't include the board's message")
+            )
         if self._read_failing_since is not None:
             _LOGGER.debug("Reading %s recovered", self.vestaboard.base_url)
             self._read_failing_since = None

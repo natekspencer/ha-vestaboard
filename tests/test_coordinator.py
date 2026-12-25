@@ -11,13 +11,18 @@ from aiohttp import ClientConnectorError, ClientResponseError, ServerDisconnecte
 import pytest
 
 from custom_components.vestaboard.const import DOMAIN, SERVICE_MESSAGE
-from homeassistant.const import CONF_DEVICE_ID
+from homeassistant.const import CONF_DEVICE_ID, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 import homeassistant.util.dt as dt_util
 
 from . import MockConfigEntry
+
+try:
+    from pytest_homeassistant.common import async_fire_time_changed
+except ImportError:  # Home Assistant < 2026.11
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 
 def _refused() -> ClientConnectorError:
@@ -1248,3 +1253,41 @@ async def test_reload_preserves_pending_restore(
     _assert_cleared(old)
     await current.async_refresh()
     assert current.persistent_message == expected
+
+
+@pytest.mark.parametrize("read_result", [None, []], ids=["none", "empty"])
+async def test_read_without_message_recovers(
+    hass: HomeAssistant,
+    init_integration: MockConfigEntry,
+    freezer,
+    read_result,
+) -> None:
+    """A board answering without a message goes unavailable, not to reauth.
+
+    Raising ConfigEntryAuthFailed stopped polling for good, so the board stayed
+    unavailable after it came back until it was removed and added again.
+    """
+    coordinator = init_integration.runtime_data
+    board = coordinator.vestaboard
+    message = board.data
+    image = next(
+        state.entity_id
+        for state in hass.states.async_all("image")
+        if state.entity_id.startswith("image.")
+    )
+
+    with patch.object(board, "read_message", return_value=read_result):
+        for _ in range(6):
+            freezer.tick(coordinator.update_interval)
+            async_fire_time_changed(hass)
+            await hass.async_block_till_done()
+
+    assert hass.states.get(image).state == STATE_UNAVAILABLE
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+    freezer.tick(coordinator.update_interval)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    assert hass.states.get(image).state != STATE_UNAVAILABLE
+    assert coordinator.data == message
