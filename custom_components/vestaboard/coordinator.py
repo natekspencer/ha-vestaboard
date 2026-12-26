@@ -242,7 +242,10 @@ class VestaboardCoordinator(QuietHoursMixin, DataUpdateCoordinator):
         """Fetch data from Vestaboard."""
         revision = self._write_revision
         read_during_write = self._write_in_progress
-        # The host this read goes to, in case a discovery moves the board meanwhile
+        # The host this read goes to, in case a discovery moves the board meanwhile.
+        # Point the client at it first: a discovery may have just changed it,
+        # before the update listener applied it.
+        self.apply_host()
         host = self.config_entry.data.get(CONF_HOST)
         try:
             async with asyncio.timeout(10):
