@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 from aiohttp import ClientConnectionError
 import pytest
 
@@ -248,3 +250,52 @@ async def test_device_lists_every_connection(
 
     expected = {"aa:bb:cc:dd:ee:01"} | ({"aa:bb:cc:dd:ee:02"} if addresses else set())
     assert _connections(hass, entry) == expected
+
+
+async def test_fails_over_from_empty_replies(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
+) -> None:
+    """An address that keeps answering without a message is failed over too."""
+    _boards(aioclient_mock, WIFI_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+    coordinator = entry.runtime_data
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(_url(WIFI_IP), text="")
+    aioclient_mock.get(_url(WIRED_IP), json={"message": MESSAGE})
+    for _ in range(6):
+        freezer.tick(coordinator.update_interval)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.data[CONF_HOST] == WIRED_IP
+    assert coordinator.last_update_success
+
+
+async def test_discovery_keeps_host_changed_while_checking(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A discovery doesn't undo a host change made while it checked the board."""
+    _boards(aioclient_mock, WIFI_IP, WIRED_IP, NEW_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+
+    async def read_while_host_changes(hass, host, api_key):
+        # Wi-Fi moved to a new IP while this discovery waited on the old one
+        hass.config_entries.async_update_entry(
+            entry,
+            data={
+                **entry.data,
+                CONF_HOST: NEW_IP,
+                CONF_ADDRESSES: {WIFI_MAC: NEW_IP, WIRED_MAC: WIRED_IP},
+            },
+        )
+        return MESSAGE
+
+    with patch(
+        "custom_components.vestaboard.config_flow.async_read_board",
+        side_effect=read_while_host_changes,
+    ):
+        await _discover(hass, WIRED_MAC, "192.168.1.60")
+
+    assert entry.data[CONF_HOST] == NEW_IP
+    assert entry.data[CONF_ADDRESSES] == {WIFI_MAC: NEW_IP, WIRED_MAC: "192.168.1.60"}

@@ -417,6 +417,9 @@ class VestaboardConfigFlow(ConfigFlow, domain=DOMAIN):
             ip_to_use = current
         else:
             ip_to_use = ip
+        if (latest := entry.data.get(CONF_HOST)) != current:
+            # Another discovery or a failover changed the host while this waited
+            ip_to_use = latest
         async_add_board_address(self.hass, entry, mac, ip, ip_to_use)
 
     async def async_step_user(
