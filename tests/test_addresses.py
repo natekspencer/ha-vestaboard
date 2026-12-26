@@ -299,3 +299,83 @@ async def test_discovery_keeps_host_changed_while_checking(
 
     assert entry.data[CONF_HOST] == NEW_IP
     assert entry.data[CONF_ADDRESSES] == {WIFI_MAC: NEW_IP, WIRED_MAC: "192.168.1.60"}
+
+
+async def test_reauth_keeps_known_addresses(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Entering a new API key doesn't forget the board's other addresses."""
+    addresses = {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP}
+    _boards(aioclient_mock, WIFI_IP)
+    aioclient_mock.post(_url(WIFI_IP), status=201)
+    entry = await _setup_board(hass, addresses)
+
+    result = await entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: "new-api-key"}
+    )
+    await hass.async_block_till_done()
+
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_API_KEY] == "new-api-key"
+    assert entry.data[CONF_ADDRESSES] == addresses
+
+
+async def test_rejected_key_tries_other_addresses(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
+) -> None:
+    """An address now used by another board is left for one that takes the key."""
+    _boards(aioclient_mock, WIFI_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+    coordinator = entry.runtime_data
+
+    _boards(aioclient_mock, WIRED_IP, other_board=WIFI_IP)
+    freezer.tick(coordinator.update_interval)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.data[CONF_HOST] == WIRED_IP
+    assert coordinator.last_update_success
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+
+async def test_rejected_key_everywhere_asks_for_a_new_one(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
+) -> None:
+    """With no address taking the key, the user is asked for a new one."""
+    _boards(aioclient_mock, WIFI_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+    coordinator = entry.runtime_data
+
+    _boards(aioclient_mock, other_board=WIFI_IP)
+    freezer.tick(coordinator.update_interval)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.data[CONF_HOST] == WIFI_IP
+    (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert flow["context"]["source"] == "reauth"
+
+
+async def test_failover_keeps_host_changed_while_reading(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A failover doesn't undo a host change a discovery made while it read."""
+    _boards(aioclient_mock, WIRED_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+    coordinator = entry.runtime_data
+    coordinator.data = None  # Fail over straight away, as during setup
+
+    async def read_while_host_changes(hass, host, api_key):
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_HOST: NEW_IP}
+        )
+        return MESSAGE
+
+    with patch(
+        "custom_components.vestaboard.coordinator.async_read_board",
+        side_effect=read_while_host_changes,
+    ):
+        assert await coordinator._async_read_other_hosts() is None
+
+    assert entry.data[CONF_HOST] == NEW_IP

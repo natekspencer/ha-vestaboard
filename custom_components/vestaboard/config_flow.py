@@ -743,7 +743,10 @@ class VestaboardConfigFlow(ConfigFlow, domain=DOMAIN):
             if existing_entry := self.hass.config_entries.async_get_entry(
                 self.context.get("entry_id")
             ):
-                self.hass.config_entries.async_update_entry(existing_entry, data=data)
+                # Keep the rest, such as the board's known addresses
+                self.hass.config_entries.async_update_entry(
+                    existing_entry, data={**existing_entry.data, **data}
+                )
                 await self.hass.config_entries.async_reload(existing_entry.entry_id)
                 return self.async_abort(reason="reauth_successful")
 

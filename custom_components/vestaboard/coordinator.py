@@ -246,7 +246,11 @@ class VestaboardCoordinator(QuietHoursMixin, DataUpdateCoordinator):
             async with asyncio.timeout(10):
                 data = await self.vestaboard.read_message()
         except InvalidApiKeyError as err:
-            raise ConfigEntryAuthFailed from err
+            # The address may now belong to another Vestaboard; try the board's
+            # other addresses before asking for a new key
+            if not (data := await self._async_read_other_hosts(immediately=True)):
+                raise ConfigEntryAuthFailed from err
+            error = None
         except (ClientError, TimeoutError) as ex:
             data, error = None, ex
         else:
@@ -314,28 +318,41 @@ class VestaboardCoordinator(QuietHoursMixin, DataUpdateCoordinator):
         if isinstance(self.vestaboard, VestaboardLocalClient):
             self.vestaboard.base_url = board_url(self.config_entry.data[CONF_HOST])
 
-    async def _async_read_other_hosts(self) -> list[list[int]] | None:
+    async def _async_read_other_hosts(
+        self, immediately: bool = False
+    ) -> list[list[int]] | None:
         """Read the board at another address it's known to use, and switch to it.
 
         A board connected over both Wi-Fi and Ethernet answers on either.
         Only tried once reads have failed for longer than READ_FAILURE_GRACE,
         so a brief hiccup doesn't move the board between connections, or
-        straight away when setting up, so a board isn't stuck retrying setup.
+        straight away when setting up, so a board isn't stuck retrying setup,
+        or when asked to, e.g. when the current address rejects the API key.
         """
         if not isinstance(self.vestaboard, VestaboardLocalClient):
             return None
-        if self.data is not None and (
-            self._read_failing_since is None
-            or dt_util.utcnow() - self._read_failing_since < READ_FAILURE_GRACE
+        if (
+            not immediately
+            and self.data is not None
+            and (
+                self._read_failing_since is None
+                or dt_util.utcnow() - self._read_failing_since < READ_FAILURE_GRACE
+            )
         ):
             return None
         entry = self.config_entry
+        current = entry.data[CONF_HOST]
         for host in board_other_hosts(entry):
-            if data := await async_read_board(self.hass, host, self.vestaboard.api_key):
+            data = await async_read_board(self.hass, host, self.vestaboard.api_key)
+            if entry.data[CONF_HOST] != current:
+                # A discovery moved the board while this read was waiting.
+                # Keep that choice; the next poll reads from there.
+                return None
+            if data:
                 _LOGGER.info(
                     "Vestaboard %s isn't answering at %s, switched to %s",
                     entry.title,
-                    entry.data[CONF_HOST],
+                    current,
                     host,
                 )
                 self.hass.config_entries.async_update_entry(
