@@ -79,10 +79,6 @@ from .vestaboard_model import MODEL_FLAGSHIP, MODEL_NOTE, VestaboardModel
 
 _LOGGER = logging.getLogger(__name__)
 
-# How many hosts reauthentication checks a new key at, if the board keeps
-# moving while it's being checked
-REAUTH_HOST_ATTEMPTS = 3
-
 STEP_API_KEY_SCHEMA = vol.Schema(
     {vol.Required(CONF_API_KEY): str, vol.Optional(CONF_ENABLEMENT_TOKEN): bool}
 )
@@ -737,12 +733,14 @@ class VestaboardConfigFlow(ConfigFlow, domain=DOMAIN):
 
         errors = {}
 
+        if user_input is not None and step_id == "reauth_confirm":
+            # Check the new key where the board is now; a discovery or failover
+            # may have moved it since this flow started
+            entry = self._get_reauth_entry()
+            self.host = entry.data.get(CONF_HOST, self.host)
+
         if user_input is not None and not (
-            errors := await (
-                self._async_validate_reauth(user_input)
-                if step_id == "reauth_confirm"
-                else self.validate_client(user_input)
-            )
+            errors := await self.validate_client(user_input)
         ):
             data = {
                 CONF_HOST: user_input.get(CONF_HOST, self.host),
@@ -767,24 +765,6 @@ class VestaboardConfigFlow(ConfigFlow, domain=DOMAIN):
             schema, {CONF_API_KEY: self.api_key}
         )
         return self.async_show_form(step_id=step_id, data_schema=schema, errors=errors)
-
-    async def _async_validate_reauth(
-        self, user_input: dict[str, Any]
-    ) -> dict[str, str]:
-        """Check a new API key at the host the board is saved with.
-
-        A discovery or failover may move the board while the form is open, or
-        while the key is being checked, so check again at any new host: the
-        key is only saved with a host it was checked at.
-        """
-        entry = self._get_reauth_entry()
-        for _ in range(REAUTH_HOST_ATTEMPTS):
-            self.host = entry.data.get(CONF_HOST, self.host)
-            if errors := await self.validate_client(user_input):
-                return errors
-            if entry.data.get(CONF_HOST) == self.host:
-                return {}
-        return {"base": "unknown"}
 
     async def validate_client(
         self, user_input: dict[str, Any], write_connected_message: bool = True

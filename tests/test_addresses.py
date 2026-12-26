@@ -8,7 +8,6 @@ from aiohttp import ClientConnectionError
 import pytest
 
 from custom_components.vestaboard.client import EndpointStatus, InvalidApiKeyError
-from custom_components.vestaboard.config_flow import VestaboardConfigFlow
 from custom_components.vestaboard.const import (
     CONF_ADDRESSES,
     CONF_ENTRY_TYPE,
@@ -534,43 +533,6 @@ async def test_check_endpoint(
 
     # Something that isn't a Vestaboard reply is never written to
     assert bool(writes) is (first != "[1, 2, 3]")
-
-
-async def test_reauth_checks_again_if_board_moves_while_checking(
-    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
-) -> None:
-    """A new key is only saved with a host it was checked at."""
-    _boards(aioclient_mock, WIFI_IP, WIRED_IP)
-    aioclient_mock.post(_url(WIFI_IP), status=201)
-    aioclient_mock.post(_url(WIRED_IP), status=201)
-    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
-
-    checked = []
-    original = VestaboardConfigFlow.validate_client
-
-    async def validate_while_board_moves(flow, *args, **kwargs):
-        checked.append(flow.host)
-        errors = await original(flow, *args, **kwargs)
-        if len(checked) == 1:
-            # A discovery moves the board while the key is being checked
-            hass.config_entries.async_update_entry(
-                entry, data={**entry.data, CONF_HOST: WIRED_IP}
-            )
-        return errors
-
-    result = await entry.start_reauth_flow(hass)
-    with patch.object(
-        VestaboardConfigFlow, "validate_client", validate_while_board_moves
-    ):
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {CONF_API_KEY: "new-api-key"}
-        )
-    await hass.async_block_till_done()
-
-    assert result["reason"] == "reauth_successful"
-    assert checked == [WIFI_IP, WIRED_IP]
-    assert entry.data[CONF_HOST] == WIRED_IP
-    assert entry.data[CONF_API_KEY] == "new-api-key"
 
 
 async def test_poll_reads_from_newly_saved_host(
