@@ -7,12 +7,14 @@ from unittest.mock import patch
 from aiohttp import ClientConnectionError
 import pytest
 
+from custom_components.vestaboard.client import EndpointStatus, InvalidApiKeyError
 from custom_components.vestaboard.const import (
     CONF_ADDRESSES,
     CONF_ENTRY_TYPE,
     DOMAIN,
     ENTRY_TYPE_DEVICE,
 )
+from custom_components.vestaboard.helpers import create_client
 from homeassistant.config_entries import SOURCE_DHCP, SOURCE_IGNORE
 from homeassistant.const import CONF_API_KEY, CONF_HOST, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
@@ -379,3 +381,177 @@ async def test_failover_keeps_host_changed_while_reading(
         assert await coordinator._async_read_other_hosts() is None
 
     assert entry.data[CONF_HOST] == NEW_IP
+
+
+async def test_malformed_reply_elsewhere_still_asks_for_a_new_key(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
+) -> None:
+    """A reply that isn't a JSON object doesn't stop the user being asked for a key."""
+    _boards(aioclient_mock, WIFI_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+    coordinator = entry.runtime_data
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(_url(WIFI_IP), status=401, text="Invalid API key")
+    aioclient_mock.get(_url(WIRED_IP), text="[1, 2, 3]")
+    freezer.tick(coordinator.update_interval)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.data[CONF_HOST] == WIFI_IP
+    (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert flow["context"]["source"] == "reauth"
+
+
+async def test_rejected_key_while_discovery_moves_board(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
+) -> None:
+    """A rejected key doesn't ask for a new one if a discovery moved the board."""
+    _boards(aioclient_mock, WIFI_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+    coordinator = entry.runtime_data
+
+    async def read_while_host_changes(hass, host, api_key):
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_HOST: NEW_IP}
+        )
+
+    _boards(aioclient_mock, NEW_IP, other_board=WIFI_IP)
+    with patch(
+        "custom_components.vestaboard.coordinator.async_read_board",
+        side_effect=read_while_host_changes,
+    ):
+        freezer.tick(coordinator.update_interval)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert entry.data[CONF_HOST] == NEW_IP
+
+    # The next poll reads from the new host
+    freezer.tick(coordinator.update_interval)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert coordinator.last_update_success
+
+
+async def test_reauth_keeps_host_chosen_meanwhile(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Reauthentication only changes the key, not a host chosen while it was open."""
+    _boards(aioclient_mock, WIFI_IP, WIRED_IP)
+    aioclient_mock.post(_url(WIRED_IP), status=201)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+
+    result = await entry.start_reauth_flow(hass)
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_HOST: WIRED_IP}
+    )
+    aioclient_mock.mock_calls.clear()
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: "new-api-key"}
+    )
+    await hass.async_block_till_done()
+
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_API_KEY] == "new-api-key"
+    assert entry.data[CONF_HOST] == WIRED_IP
+    # The new key was checked where the board is now
+    validated = {str(url) for method, url, *_ in aioclient_mock.mock_calls}
+    assert _url(WIRED_IP) in validated
+    assert _url(WIFI_IP) not in validated
+
+
+async def test_rejected_key_after_discovery_moved_board_mid_read(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
+) -> None:
+    """A key rejected by the old address after a discovery moved the board."""
+    _boards(aioclient_mock, WIFI_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP})
+    coordinator = entry.runtime_data
+    board = coordinator.vestaboard
+    original_read = board.read_message
+
+    async def rejected_after_move(*args, **kwargs):
+        # A discovery moves the board while the read to the old address waits
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_HOST: NEW_IP}
+        )
+        raise InvalidApiKeyError
+
+    # The old address now belongs to another board
+    _boards(aioclient_mock, other_board=WIFI_IP)
+    with patch.object(board, "read_message", side_effect=rejected_after_move):
+        freezer.tick(coordinator.update_interval)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+    _boards(aioclient_mock, NEW_IP)
+    with patch.object(board, "read_message", side_effect=original_read):
+        freezer.tick(coordinator.update_interval)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert coordinator.last_update_success
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ("[1, 2, 3]", None, EndpointStatus.UNKNOWN),
+        ('{"message": []}', '{"message": []}', EndpointStatus.UNKNOWN),
+        ('{"message": []}', None, EndpointStatus.VALID),
+    ],
+    ids=["not-an-object", "still-empty", "empty-then-message"],
+)
+async def test_check_endpoint(
+    hass: HomeAssistant,
+    aioclient_mock: AiohttpClientMocker,
+    first: str,
+    second: str | None,
+    expected: EndpointStatus,
+) -> None:
+    """Validation only accepts an address that returns a board message."""
+    aioclient_mock.get(_url(NEW_IP), text=first)
+    aioclient_mock.post(_url(NEW_IP), status=201)
+    client = await create_client(hass, {CONF_HOST: NEW_IP, CONF_API_KEY: API_KEY})
+
+    writes = []
+
+    async def read_again(*args, **kwargs):
+        writes.extend(call for call in aioclient_mock.mock_calls if call[0] == "POST")
+        aioclient_mock.clear_requests()
+        aioclient_mock.post(_url(NEW_IP), status=201)
+        if second is None:
+            aioclient_mock.get(_url(NEW_IP), json={"message": MESSAGE})
+        else:
+            aioclient_mock.get(_url(NEW_IP), text=second)
+
+    with patch("custom_components.vestaboard.client.asyncio.sleep", read_again):
+        assert await client.check_endpoint() is expected
+
+    # Something that isn't a Vestaboard reply is never written to
+    assert bool(writes) is (first != "[1, 2, 3]")
+
+
+async def test_poll_reads_from_newly_saved_host(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A poll reads from the saved host even before the client was pointed there."""
+    _boards(aioclient_mock, WIFI_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+    coordinator = entry.runtime_data
+
+    # Saved, but the update listener hasn't pointed the client there yet
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_HOST: WIRED_IP}
+    )
+    await hass.async_block_till_done()
+    coordinator.vestaboard.base_url = f"http://{WIFI_IP}:7000"
+    _boards(aioclient_mock, WIRED_IP, other_board=WIFI_IP)
+    await coordinator.async_refresh()
+
+    assert coordinator.last_update_success
+    assert coordinator.vestaboard.base_url == f"http://{WIRED_IP}:7000"
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)

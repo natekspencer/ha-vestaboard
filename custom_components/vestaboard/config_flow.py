@@ -733,6 +733,12 @@ class VestaboardConfigFlow(ConfigFlow, domain=DOMAIN):
 
         errors = {}
 
+        if user_input is not None and step_id == "reauth_confirm":
+            # Check the new key where the board is now; a discovery or failover
+            # may have moved it since this flow started
+            entry = self._get_reauth_entry()
+            self.host = entry.data.get(CONF_HOST, self.host)
+
         if user_input is not None and not (
             errors := await self.validate_client(user_input)
         ):
@@ -743,9 +749,11 @@ class VestaboardConfigFlow(ConfigFlow, domain=DOMAIN):
             if existing_entry := self.hass.config_entries.async_get_entry(
                 self.context.get("entry_id")
             ):
-                # Keep the rest, such as the board's known addresses
+                # Only the key changes: keep the rest, such as the board's known
+                # addresses and a host a discovery or failover chose meanwhile
                 self.hass.config_entries.async_update_entry(
-                    existing_entry, data={**existing_entry.data, **data}
+                    existing_entry,
+                    data={**existing_entry.data, CONF_API_KEY: self.api_key},
                 )
                 await self.hass.config_entries.async_reload(existing_entry.entry_id)
                 return self.async_abort(reason="reauth_successful")
