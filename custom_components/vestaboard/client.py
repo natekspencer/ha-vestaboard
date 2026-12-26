@@ -7,7 +7,12 @@ from enum import StrEnum
 import json
 import logging
 
-from aiohttp import ClientResponse, ClientResponseError, ClientSession
+from aiohttp import (
+    ClientPayloadError,
+    ClientResponse,
+    ClientResponseError,
+    ClientSession,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,8 +38,9 @@ async def _parse_response(
         return None
     if key:
         if not isinstance(payload, dict):
-            _LOGGER.warning("Unexpected response: %s", raw)
-            return None
+            # Not a Vestaboard reply. Raised as a ClientError, so a read of it
+            # fails like any other, rather than passing as an empty message.
+            raise ClientPayloadError(f"Unexpected response: {raw[:200]}")
         return payload.get(key)
     return payload
 
@@ -173,7 +179,7 @@ class VestaboardLocalClient:
             message = await self.read_message(check_enabled=False, timeout=5)
         except InvalidApiKeyError:
             return EndpointStatus.INVALID_API_KEY
-        except ClientResponseError:
+        except (ClientResponseError, ClientPayloadError):
             return EndpointStatus.UNKNOWN
 
         if not message:
@@ -184,7 +190,12 @@ class VestaboardLocalClient:
             if not await self.write_message([[0]]):
                 return EndpointStatus.UNKNOWN
             await asyncio.sleep(1)
-            message = await self.read_message(check_enabled=False, timeout=5)
+            try:
+                message = await self.read_message(check_enabled=False, timeout=5)
+            except (ClientResponseError, ClientPayloadError):
+                return EndpointStatus.UNKNOWN
+            if not message:
+                return EndpointStatus.UNKNOWN
 
         self.data = message
         return EndpointStatus.VALID

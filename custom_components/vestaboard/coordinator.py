@@ -242,13 +242,14 @@ class VestaboardCoordinator(QuietHoursMixin, DataUpdateCoordinator):
         """Fetch data from Vestaboard."""
         revision = self._write_revision
         read_during_write = self._write_in_progress
+        # The host this read goes to, in case a discovery moves the board meanwhile
+        host = self.config_entry.data.get(CONF_HOST)
         try:
             async with asyncio.timeout(10):
                 data = await self.vestaboard.read_message()
         except InvalidApiKeyError as err:
             # The address may now belong to another Vestaboard; try the board's
             # other addresses before asking for a new key
-            host = self.config_entry.data[CONF_HOST]
             data = await self._async_read_other_hosts(immediately=True)
             if not data and self.config_entry.data[CONF_HOST] == host:
                 raise ConfigEntryAuthFailed from err
