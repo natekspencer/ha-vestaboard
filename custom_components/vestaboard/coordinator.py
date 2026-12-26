@@ -11,6 +11,7 @@ from typing import Any
 from aiohttp import ClientConnectorError, ClientError, ClientResponseError
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.const import CONF_HOST
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.debounce import Debouncer
@@ -21,6 +22,7 @@ import homeassistant.util.dt as dt_util
 from .client import InvalidApiKeyError, VestaboardLocalClient, VestaboardVirtualClient
 from .const import (
     COLOR_BLACK,
+    CONF_ADDRESSES,
     CONF_HEART,
     CONF_LAYOUT,
     CONF_MODEL,
@@ -31,7 +33,14 @@ from .const import (
     CONF_STRATEGY,
     DOMAIN,
 )
-from .helpers import create_framed_array_png, create_png, decode
+from .helpers import (
+    async_read_board,
+    board_other_hosts,
+    board_url,
+    create_framed_array_png,
+    create_png,
+    decode,
+)
 from .vestaboard_model import VestaboardArrayModel, VestaboardModel
 
 _LOGGER = logging.getLogger(__name__)
@@ -63,17 +72,23 @@ ARRAY_REFRESH_COOLDOWN = 0.5
 QUIET_HOURS_OPTIONS = (CONF_QUIET_HOURS, CONF_QUIET_START, CONF_QUIET_END)
 
 
+# Data the coordinator applies without reloading the entry
+LIVE_DATA = (CONF_HOST, CONF_ADDRESSES)
+
+
 def entry_reload_key(entry: ConfigEntry) -> tuple:
     """Return what an entry must be reloaded for if it changes.
 
-    That's everything except quiet hours, which apply without a reload.
+    That's everything except quiet hours and the board's network addresses,
+    which apply without a reload.
     """
+    data = {key: value for key, value in entry.data.items() if key not in LIVE_DATA}
     options = {
         key: value
         for key, value in entry.options.items()
         if key not in QUIET_HOURS_OPTIONS
     }
-    return entry.title, dict(entry.data), options
+    return entry.title, data, options
 
 
 def quiet_hours_enabled(options: Mapping[str, Any]) -> bool:
@@ -233,7 +248,8 @@ class VestaboardCoordinator(QuietHoursMixin, DataUpdateCoordinator):
         except InvalidApiKeyError as err:
             raise ConfigEntryAuthFailed from err
         except (ClientError, TimeoutError) as ex:
-            return self._handle_read_failure(ex)
+            if not (data := await self._async_read_other_hosts()):
+                return self._handle_read_failure(ex)
         if not data:
             # A board that's rebooting or updating can answer without a message.
             # Treat it as a failed read: raising ConfigEntryAuthFailed would stop
@@ -293,6 +309,42 @@ class VestaboardCoordinator(QuietHoursMixin, DataUpdateCoordinator):
             self._revert_attempt = 0
         else:
             self._clear_temporary_state()
+
+    def apply_host(self) -> None:
+        """Point the client at the board's current host, without reloading."""
+        if isinstance(self.vestaboard, VestaboardLocalClient):
+            self.vestaboard.base_url = board_url(self.config_entry.data[CONF_HOST])
+
+    async def _async_read_other_hosts(self) -> list[list[int]] | None:
+        """Read the board at another address it's known to use, and switch to it.
+
+        A board connected over both Wi-Fi and Ethernet answers on either.
+        Only tried once reads have failed for longer than READ_FAILURE_GRACE,
+        so a brief hiccup doesn't move the board between connections, or
+        straight away when setting up, so a board isn't stuck retrying setup.
+        """
+        if not isinstance(self.vestaboard, VestaboardLocalClient):
+            return None
+        if self.data is not None and (
+            self._read_failing_since is None
+            or dt_util.utcnow() - self._read_failing_since < READ_FAILURE_GRACE
+        ):
+            return None
+        entry = self.config_entry
+        for host in board_other_hosts(entry):
+            if data := await async_read_board(self.hass, host, self.vestaboard.api_key):
+                _LOGGER.info(
+                    "Vestaboard %s isn't answering at %s, switched to %s",
+                    entry.title,
+                    entry.data[CONF_HOST],
+                    host,
+                )
+                self.hass.config_entries.async_update_entry(
+                    entry, data={**entry.data, CONF_HOST: host}
+                )
+                self.apply_host()
+                return data
+        return None
 
     def _handle_read_failure(self, ex: Exception) -> list[list[int]]:
         """Keep the last state through a short run of failed reads.

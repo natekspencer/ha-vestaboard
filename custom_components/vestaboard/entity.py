@@ -15,7 +15,7 @@ from .coordinator import (
     VestaboardConfigEntry,
     VestaboardCoordinator,
 )
-from .helpers import get_entry_type
+from .helpers import board_addresses, get_entry_type
 
 
 class VestaboardEntity(
@@ -41,8 +41,12 @@ class VestaboardEntity(
         if entry_type == ENTRY_TYPE_VIRTUAL:
             model = f"Virtual {model}"
         connections: set[tuple[str, str]] = set()
-        if entry.unique_id and entry_type == ENTRY_TYPE_DEVICE:
-            connections.add((CONNECTION_NETWORK_MAC, format_mac(entry.unique_id)))
+        if entry_type == ENTRY_TYPE_DEVICE:
+            connections.update(
+                (CONNECTION_NETWORK_MAC, format_mac(mac))
+                for mac in {entry.unique_id, *board_addresses(entry)}
+                if mac
+            )
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
             connections=connections,

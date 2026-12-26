@@ -1,0 +1,250 @@
+"""Tests for following a Vestaboard across its network addresses."""
+
+from __future__ import annotations
+
+from aiohttp import ClientConnectionError
+import pytest
+
+from custom_components.vestaboard.const import (
+    CONF_ADDRESSES,
+    CONF_ENTRY_TYPE,
+    DOMAIN,
+    ENTRY_TYPE_DEVICE,
+)
+from homeassistant.config_entries import SOURCE_DHCP, SOURCE_IGNORE
+from homeassistant.const import CONF_API_KEY, CONF_HOST, STATE_UNAVAILABLE
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
+
+from . import MockConfigEntry
+
+try:
+    from pytest_homeassistant.common import async_fire_time_changed
+    from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker
+except ImportError:  # Home Assistant < 2026.11
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+    from pytest_homeassistant_custom_component.test_util.aiohttp import (
+        AiohttpClientMocker,
+    )
+
+API_KEY = "test-api-key"
+WIFI_MAC, WIFI_IP = "aabbccddee01", "192.168.1.43"
+WIRED_MAC, WIRED_IP = "aabbccddee02", "192.168.1.44"
+NEW_IP = "192.168.1.50"
+
+MESSAGE = [[0] * 22 for _ in range(6)]
+
+
+def _url(ip: str) -> str:
+    return f"http://{ip}:7000/local-api/message"
+
+
+def _boards(
+    aioclient_mock: AiohttpClientMocker, *answering: str, other_board: str | None = None
+) -> None:
+    """Make the board answer at these IPs, and nowhere else.
+
+    other_board is the IP of another Vestaboard, which rejects the API key.
+    """
+    aioclient_mock.clear_requests()
+    if other_board:
+        aioclient_mock.get(_url(other_board), status=401, text="Invalid API key")
+    for ip in answering:
+        aioclient_mock.get(_url(ip), json={"message": MESSAGE})
+    for ip in {WIFI_IP, WIRED_IP, NEW_IP} - set(answering):
+        aioclient_mock.get(_url(ip), exc=ClientConnectionError())
+
+
+async def _setup_board(
+    hass: HomeAssistant, addresses: dict[str, str] | None = None
+) -> MockConfigEntry:
+    """Set up a board on Wi-Fi."""
+    data = {
+        CONF_ENTRY_TYPE: ENTRY_TYPE_DEVICE,
+        CONF_HOST: WIFI_IP,
+        CONF_API_KEY: API_KEY,
+    }
+    if addresses is not None:
+        data[CONF_ADDRESSES] = addresses
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Kitchen board", unique_id=WIFI_MAC, data=data
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _discover(hass: HomeAssistant, mac: str, ip: str):
+    """Run a DHCP discovery of the board."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_DHCP},
+        data=DhcpServiceInfo(ip=ip, hostname="vestaboard", macaddress=mac),
+    )
+    await hass.async_block_till_done()
+    return result
+
+
+def _connections(hass: HomeAssistant, entry: MockConfigEntry) -> set:
+    (device,) = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    return {
+        mac for kind, mac in device.connections if kind == dr.CONNECTION_NETWORK_MAC
+    }
+
+
+async def test_new_connection_is_remembered_but_not_used(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A board seen on Ethernet keeps using Wi-Fi while that answers."""
+    _boards(aioclient_mock, WIFI_IP, WIRED_IP)
+    entry = await _setup_board(hass)
+    coordinator = entry.runtime_data
+
+    result = await _discover(hass, WIRED_MAC, WIRED_IP)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert entry.unique_id == WIFI_MAC
+    assert entry.data[CONF_HOST] == WIFI_IP
+    assert entry.data[CONF_ADDRESSES] == {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP}
+    assert _connections(hass, entry) == {"aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"}
+    # Not reloaded
+    assert entry.runtime_data is coordinator
+
+
+async def test_known_connection_used_when_current_is_down(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A known connection is switched to if the current one doesn't answer."""
+    _boards(aioclient_mock, WIFI_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+    coordinator = entry.runtime_data
+
+    _boards(aioclient_mock, WIRED_IP)
+    result = await _discover(hass, WIRED_MAC, WIRED_IP)
+
+    assert result["reason"] == "already_configured"
+    assert entry.data[CONF_HOST] == WIRED_IP
+    assert entry.runtime_data is coordinator
+    assert coordinator.vestaboard.base_url == f"http://{WIRED_IP}:7000"
+
+
+async def test_connection_in_use_follows_new_ip(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """When the connection in use gets a new IP, the board follows it."""
+    _boards(aioclient_mock, WIFI_IP, NEW_IP)
+    entry = await _setup_board(hass)
+
+    await _discover(hass, WIFI_MAC, NEW_IP)
+
+    assert entry.data[CONF_HOST] == NEW_IP
+    assert entry.data[CONF_ADDRESSES] == {WIFI_MAC: NEW_IP}
+    assert entry.runtime_data.vestaboard.base_url == f"http://{NEW_IP}:7000"
+
+
+async def test_ignored_connection_stays_ignored(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A connection the user ignored isn't added to the board."""
+    _boards(aioclient_mock, WIFI_IP, WIRED_IP)
+    entry = await _setup_board(hass)
+    MockConfigEntry(
+        domain=DOMAIN, unique_id=WIRED_MAC, source=SOURCE_IGNORE
+    ).add_to_hass(hass)
+
+    result = await _discover(hass, WIRED_MAC, WIRED_IP)
+
+    assert result["reason"] == "already_configured"
+    assert CONF_ADDRESSES not in entry.data
+
+
+async def test_other_board_is_offered(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A board that doesn't take an existing API key is a new board."""
+    _boards(aioclient_mock, WIFI_IP, other_board=NEW_IP)
+    entry = await _setup_board(hass)
+
+    result = await _discover(hass, "aabbccddee99", NEW_IP)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "api_key"
+    assert CONF_ADDRESSES not in entry.data
+
+
+async def test_fails_over_and_back(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
+) -> None:
+    """Once the current address stops answering, the board moves to another."""
+    _boards(aioclient_mock, WIFI_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+    coordinator = entry.runtime_data
+
+    async def poll() -> None:
+        freezer.tick(coordinator.update_interval)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    # Wi-Fi drops, Ethernet is up: the board stays put through the grace period
+    _boards(aioclient_mock, WIRED_IP)
+    await poll()
+    assert entry.data[CONF_HOST] == WIFI_IP
+    for _ in range(5):
+        await poll()
+    assert entry.data[CONF_HOST] == WIRED_IP
+    assert coordinator.last_update_success
+    assert entry.runtime_data is coordinator
+
+    # Ethernet's hub is switched off and Wi-Fi is back: it moves back
+    _boards(aioclient_mock, WIFI_IP)
+    for _ in range(6):
+        await poll()
+    assert entry.data[CONF_HOST] == WIFI_IP
+    assert coordinator.last_update_success
+
+
+async def test_unavailable_when_no_address_answers(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
+) -> None:
+    """With no address answering, the board goes unavailable and stays put."""
+    _boards(aioclient_mock, WIFI_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+    coordinator = entry.runtime_data
+
+    _boards(aioclient_mock)
+    for _ in range(6):
+        freezer.tick(coordinator.update_interval)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.data[CONF_HOST] == WIFI_IP
+    assert hass.states.get("image.kitchen_board").state == STATE_UNAVAILABLE
+
+
+async def test_setup_uses_another_address(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A board whose address doesn't answer at startup sets up on another."""
+    _boards(aioclient_mock, WIRED_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+
+    assert entry.runtime_data.last_update_success
+    assert entry.data[CONF_HOST] == WIRED_IP
+
+
+@pytest.mark.parametrize("addresses", [None, {WIFI_MAC: WIFI_IP}])
+async def test_device_lists_every_connection(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, addresses
+) -> None:
+    """The board's device has each MAC it's known to use."""
+    _boards(aioclient_mock, WIFI_IP)
+    if addresses:
+        addresses = {**addresses, WIRED_MAC: WIRED_IP}
+    entry = await _setup_board(hass, addresses)
+
+    expected = {"aa:bb:cc:dd:ee:01"} | ({"aa:bb:cc:dd:ee:02"} if addresses else set())
+    assert _connections(hass, entry) == expected

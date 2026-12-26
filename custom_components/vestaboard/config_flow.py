@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import logging
 from typing import Any
 
-from aiohttp import ClientConnectorError
+from aiohttp import ClientConnectorError, ClientError
 import voluptuous as vol
 
 from homeassistant.components import dhcp
@@ -67,7 +67,14 @@ from .const import (
     ENTRY_TYPE_DEVICE,
     ENTRY_TYPE_VIRTUAL,
 )
-from .helpers import create_client, get_entry_type, is_array_entry
+from .helpers import (
+    async_add_board_address,
+    async_read_board,
+    board_addresses,
+    create_client,
+    get_entry_type,
+    is_array_entry,
+)
 from .vestaboard_model import MODEL_FLAGSHIP, MODEL_NOTE, VestaboardModel
 
 _LOGGER = logging.getLogger(__name__)
@@ -349,14 +356,21 @@ class VestaboardConfigFlow(ConfigFlow, domain=DOMAIN):
         """Handle dhcp discovery."""
         self.host = discovery_info.ip
         self.name = discovery_info.hostname
-        await self.async_set_unique_id(discovery_info.macaddress)
-        self._abort_if_unique_id_configured(updates={CONF_HOST: self.host})
+        mac = discovery_info.macaddress
+        await self.async_set_unique_id(mac)
 
-        # The board may have reconnected on a different network interface (e.g.
-        # switching between 2.4 GHz and 5 GHz), giving it a different MAC and
-        # therefore a different unique_id than the one stored on the config entry.
-        # Try each existing entry's API key against the new IP; if it responds,
-        # this is the same board and we can silently update the stored host.
+        # A board can connect over Wi-Fi and Ethernet, each with its own MAC and
+        # IP, so match any MAC the board is known to use, not just its unique_id
+        for entry in self._async_device_entries():
+            if mac == entry.unique_id or mac in board_addresses(entry):
+                await self._async_board_seen(entry, mac)
+                return self.async_abort(reason="already_configured")
+        # An ignored discovery stays ignored
+        self._abort_if_unique_id_configured()
+
+        # The board may have connected on a network interface it hasn't used
+        # before (e.g. Ethernet, or another Wi-Fi band), giving it a new MAC.
+        # If an existing board's API key works at the new IP, it's that board.
         for entry in self._async_device_entries():
             try:
                 client = await create_client(
@@ -364,16 +378,11 @@ class VestaboardConfigFlow(ConfigFlow, domain=DOMAIN):
                     {CONF_HOST: self.host, CONF_API_KEY: entry.data[CONF_API_KEY]},
                 )
                 if await client.check_endpoint() == EndpointStatus.VALID:
-                    return self.async_update_reload_and_abort(
-                        entry,
-                        data_updates={CONF_HOST: self.host},
-                        reason="already_configured",
-                        unique_id=self.unique_id,
-                        reload_even_if_entry_is_unchanged=False,
-                    )
+                    await self._async_board_seen(entry, mac)
+                    return self.async_abort(reason="already_configured")
             except asyncio.CancelledError:
                 raise
-            except (TimeoutError, ClientConnectorError, OSError, ValueError) as ex:
+            except (TimeoutError, ClientError, OSError, ValueError) as ex:
                 _LOGGER.debug(
                     "Failed to probe entry %s at %s during DHCP discovery: %s",
                     entry.entry_id,
@@ -382,6 +391,33 @@ class VestaboardConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
 
         return await self.async_step_api_key()
+
+    async def _async_board_seen(self, entry: ConfigEntry, mac: str) -> None:
+        """Record where a board was discovered, and switch to it if needed.
+
+        The board keeps its current host while that still answers, so a
+        connection that comes and goes, like Ethernet behind a hub that's often
+        off, doesn't take the board away from one that works. The coordinator
+        switches to another known address if the current one stops answering.
+        """
+        ip = self.host
+        current = entry.data.get(CONF_HOST)
+        if (
+            ip != current
+            # The connection in use moved to a new IP
+            and board_addresses(entry).get(mac) != current
+            and await async_read_board(self.hass, current, entry.data[CONF_API_KEY])
+        ):
+            _LOGGER.debug(
+                "Vestaboard %s also answers at %s, keeping %s",
+                entry.title,
+                ip,
+                current,
+            )
+            ip_to_use = current
+        else:
+            ip_to_use = ip
+        async_add_board_address(self.hass, entry, mac, ip, ip_to_use)
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None

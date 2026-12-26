@@ -81,7 +81,7 @@ Alternatively:
 5. Follow the instructions to add the integration to your Home Assistant
 6. Choose how your board's image looks: its color, for a Flagship whether it has a ❤️ in place of the ° (newer Flagships do), and whether to show the frame
 
-Physical Vestaboards on your network are also discovered automatically. If a board's IP address changes, use **Reconfigure** on its entry to update the host.
+Physical Vestaboards on your network are also discovered automatically. When a board is discovered at a new IP address, or on another connection such as Ethernet as well as Wi-Fi, it's remembered with the board. The board keeps using its current address while that works, and switches to another one it's known to use if the current one stops answering for a minute. To set the address yourself, use **Reconfigure** on the board's entry.
 
 ### Virtual Vestaboards
 
