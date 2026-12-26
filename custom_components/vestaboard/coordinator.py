@@ -248,9 +248,12 @@ class VestaboardCoordinator(QuietHoursMixin, DataUpdateCoordinator):
         except InvalidApiKeyError as err:
             # The address may now belong to another Vestaboard; try the board's
             # other addresses before asking for a new key
-            if not (data := await self._async_read_other_hosts(immediately=True)):
+            host = self.config_entry.data[CONF_HOST]
+            data = await self._async_read_other_hosts(immediately=True)
+            if not data and self.config_entry.data[CONF_HOST] == host:
                 raise ConfigEntryAuthFailed from err
-            error = None
+            # Otherwise a discovery moved the board meanwhile: retry there
+            error = err
         except (ClientError, TimeoutError) as ex:
             data, error = None, ex
         else:

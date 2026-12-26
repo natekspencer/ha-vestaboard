@@ -379,3 +379,77 @@ async def test_failover_keeps_host_changed_while_reading(
         assert await coordinator._async_read_other_hosts() is None
 
     assert entry.data[CONF_HOST] == NEW_IP
+
+
+async def test_malformed_reply_elsewhere_still_asks_for_a_new_key(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
+) -> None:
+    """A reply that isn't a JSON object doesn't stop the user being asked for a key."""
+    _boards(aioclient_mock, WIFI_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+    coordinator = entry.runtime_data
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(_url(WIFI_IP), status=401, text="Invalid API key")
+    aioclient_mock.get(_url(WIRED_IP), text="[1, 2, 3]")
+    freezer.tick(coordinator.update_interval)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert entry.data[CONF_HOST] == WIFI_IP
+    (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert flow["context"]["source"] == "reauth"
+
+
+async def test_rejected_key_while_discovery_moves_board(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, freezer
+) -> None:
+    """A rejected key doesn't ask for a new one if a discovery moved the board."""
+    _boards(aioclient_mock, WIFI_IP)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+    coordinator = entry.runtime_data
+
+    async def read_while_host_changes(hass, host, api_key):
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_HOST: NEW_IP}
+        )
+
+    _boards(aioclient_mock, NEW_IP, other_board=WIFI_IP)
+    with patch(
+        "custom_components.vestaboard.coordinator.async_read_board",
+        side_effect=read_while_host_changes,
+    ):
+        freezer.tick(coordinator.update_interval)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert entry.data[CONF_HOST] == NEW_IP
+
+    # The next poll reads from the new host
+    freezer.tick(coordinator.update_interval)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert coordinator.last_update_success
+
+
+async def test_reauth_keeps_host_chosen_meanwhile(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """Reauthentication only changes the key, not a host chosen while it was open."""
+    _boards(aioclient_mock, WIFI_IP, WIRED_IP)
+    aioclient_mock.post(_url(WIFI_IP), status=201)
+    entry = await _setup_board(hass, {WIFI_MAC: WIFI_IP, WIRED_MAC: WIRED_IP})
+
+    result = await entry.start_reauth_flow(hass)
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_HOST: WIRED_IP}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: "new-api-key"}
+    )
+    await hass.async_block_till_done()
+
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_API_KEY] == "new-api-key"
+    assert entry.data[CONF_HOST] == WIRED_IP

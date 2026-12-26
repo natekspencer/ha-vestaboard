@@ -28,10 +28,15 @@ async def _parse_response(
     raw = await response.text()
     try:
         payload = json.loads(raw)
-        return payload.get(key) if key else payload
     except json.JSONDecodeError:
         _LOGGER.warning("Unable to parse response: %s", raw)
         return None
+    if key:
+        if not isinstance(payload, dict):
+            _LOGGER.warning("Unexpected response: %s", raw)
+            return None
+        return payload.get(key)
+    return payload
 
 
 class EndpointStatus(StrEnum):
