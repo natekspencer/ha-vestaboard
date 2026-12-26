@@ -2,23 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from functools import cache
 import io
 import logging
 from typing import TYPE_CHECKING, Any, cast
 
+from aiohttp import ClientError
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from pyvbml.character_codes import COLOR_CODES, CharacterCode
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.const import CONF_API_KEY, CONF_HOST
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .client import DEFAULT_PORT, VestaboardLocalClient
+from .client import DEFAULT_PORT, InvalidApiKeyError, VestaboardLocalClient
 from .const import (
     COLOR_BLACK,
+    CONF_ADDRESSES,
     CONF_ENABLEMENT_TOKEN,
     CONF_ENTRY_TYPE,
     DOMAIN,
@@ -57,12 +61,88 @@ def is_array_entry(entry: ConfigEntry) -> bool:
     return get_entry_type(entry) == ENTRY_TYPE_ARRAY
 
 
+def board_url(host: str) -> str:
+    """Return the Local API base URL of a Vestaboard at this host."""
+    return f"http://{host}:{DEFAULT_PORT}"
+
+
+def board_addresses(entry: ConfigEntry) -> dict[str, str]:
+    """Return a board's known network addresses, as MAC address to last IP.
+
+    A board can connect over Wi-Fi and Ethernet, each with its own MAC and IP.
+    Entries set up before addresses were tracked only know the MAC they were
+    discovered with, which is where their host was.
+    """
+    if (addresses := entry.data.get(CONF_ADDRESSES)) is not None:
+        return dict(addresses)
+    if entry.unique_id and (host := entry.data.get(CONF_HOST)):
+        return {entry.unique_id: host}
+    return {}
+
+
+def board_other_hosts(entry: ConfigEntry) -> list[str]:
+    """Return the board's other known IPs, besides the one in use."""
+    host = entry.data.get(CONF_HOST)
+    return list(
+        dict.fromkeys(ip for ip in board_addresses(entry).values() if ip != host)
+    )
+
+
+async def async_read_board(
+    hass: HomeAssistant, host: str, api_key: str, timeout: float = 5
+) -> list[list[int]] | None:
+    """Read the message of the board at this host, or None if it doesn't answer.
+
+    Only a board that accepts the API key answers, so this also confirms it's
+    the same board.
+    """
+    client = VestaboardLocalClient(
+        api_key=api_key,
+        base_url=board_url(host),
+        session=async_get_clientsession(hass),
+    )
+    try:
+        async with asyncio.timeout(timeout):
+            return await client.read_message() or None
+    except (ClientError, TimeoutError, InvalidApiKeyError, OSError) as err:
+        _LOGGER.debug("No answer from Vestaboard at %s: %r", host, err)
+        return None
+
+
+@callback
+def async_add_board_address(
+    hass: HomeAssistant, entry: ConfigEntry, mac: str, ip: str, host: str
+) -> None:
+    """Record an address the board answers on, and the host to use.
+
+    Changing these doesn't reload the entry: the board's client switches to
+    the new host in place.
+    """
+    addresses = board_addresses(entry) | {mac: ip}
+    host_changed = host != entry.data.get(CONF_HOST)
+    hass.config_entries.async_update_entry(
+        entry,
+        unique_id=entry.unique_id or mac,
+        data={**entry.data, CONF_HOST: host, CONF_ADDRESSES: addresses},
+    )
+    if host_changed and entry.state is ConfigEntryState.SETUP_RETRY:
+        # Retry setup at the new host now, rather than on the next retry
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+    device_registry = dr.async_get(hass)
+    connection = (dr.CONNECTION_NETWORK_MAC, dr.format_mac(mac))
+    for device in dr.async_entries_for_config_entry(device_registry, entry.entry_id):
+        if connection not in device.connections:
+            device_registry.async_update_device(
+                device.id, new_connections={*device.connections, connection}
+            )
+
+
 async def create_client(
     hass: HomeAssistant, data: dict[str, Any]
 ) -> VestaboardLocalClient:
     """Create a Vestaboard local client."""
-    api_key = data.get("api_key")
-    url = f"http://{data['host']}:{DEFAULT_PORT}"
+    api_key = data.get(CONF_API_KEY)
+    url = board_url(data[CONF_HOST])
     session = async_get_clientsession(hass)
     client = VestaboardLocalClient(base_url=url, session=session)
     if data.get(CONF_ENABLEMENT_TOKEN):
